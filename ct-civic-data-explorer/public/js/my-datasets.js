@@ -1,6 +1,6 @@
 import { api, loadSession } from './api.js';
 import { h } from './dom.js';
-import { boot, formatDate, renderHeader, showStatus } from './layout.js';
+import { boot, formatDate, privateBadge, renderHeader, showStatus } from './layout.js';
 
 async function initializeMyDatasets() {
   const { user } = await loadSession();
@@ -17,7 +17,7 @@ function datasetEntry(dataset) {
   return h('li', { class: 'saved-report' },
     h('div', { class: 'saved-report-body' },
       h('h2', { class: 'saved-report-title' }, h('a', { href: detailsUrl }, dataset.displayName)),
-      h('p', { class: 'dash-card-meta' }, meta)),
+      h('p', { class: 'dash-card-meta' }, meta, ' ', privateBadge())),
     h('div', { class: 'saved-report-actions' },
       h('a', { class: 'button secondary', href: `/builder?dataset=${dataset.id}` }, 'Create report'),
       h('a', { href: `/chat?dataset=${dataset.id}` }, 'Ask AI')));

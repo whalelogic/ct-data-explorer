@@ -6,7 +6,7 @@
 import { api, loadSession } from './api.js';
 import { renderReport } from './report-view.js';
 import { renderReportDetails } from './report-details.js';
-import { boot, downloadBlob, formatDate, renderHeader, showStatus } from './layout.js';
+import { boot, downloadBlob, formatDate, privateBadge, renderHeader, showStatus } from './layout.js';
 
 let savedReport = null;
 
@@ -64,8 +64,9 @@ function renderMeta(user, data) {
   const datasets = additionalCount > 0 ? `${dataset} + ${additionalCount} more` : dataset;
   const owner = savedReport.createdBy.id === user.id ? 'you' : savedReport.createdBy.name;
   const rows = savedReport.allRows ? `all ${data.places.length} rows` : `${data.places.length} ${data.places.length === 1 ? 'row' : 'rows'}`;
-  getElement('viewer-meta').textContent = [datasets, rows, `Saved by ${owner}, ${formatDate(savedReport.updatedAt)}`,
-    savedReport.isPrivate && 'Private'].filter(Boolean).join(' · ');
+  const meta = getElement('viewer-meta');
+  meta.textContent = [datasets, rows, `Saved by ${owner}, ${formatDate(savedReport.updatedAt)}`].join(' · ');
+  if (savedReport.isPrivate) meta.append(' ', privateBadge());
 }
 
 async function copyLink() {

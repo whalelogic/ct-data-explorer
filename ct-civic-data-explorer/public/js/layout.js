@@ -91,6 +91,10 @@ export function renderAdminNav(container) {
   }
 }
 
+export function privateBadge() {
+  return createElement('span', { class: 'tag private-badge' }, 'Private');
+}
+
 /** An empty message hides the status element. */
 export function showStatus(statusElement, message, kind = 'info') {
   statusElement.textContent = message ?? '';

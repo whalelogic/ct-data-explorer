@@ -8,7 +8,7 @@ import { api, loadSession } from './api.js';
 import { h as createElement } from './dom.js';
 import { mountDatasetPresentation } from './dataset-presentation.js';
 import { mountIndicatorEditor } from './indicator-editor.js';
-import { boot, formatDate, renderHeader, showStatus } from './layout.js';
+import { boot, formatDate, privateBadge, renderHeader, showStatus } from './layout.js';
 import { mountTabs } from './tabs.js';
 import { renderShapePanel } from './data-shape.js';
 import { fieldUnitLabel } from '/shared/field-groups.js';
@@ -124,7 +124,7 @@ function renderDatasetHeader(dataset) {
     parts.push(`version ${dataset.version}`);
   }
   const status = dataset.isPrivate
-    ? createElement('span', { class: 'tag' }, 'Private')
+    ? privateBadge()
     : createElement('span', { class: dataset.isActive ? 'tag active' : 'tag' }, dataset.isActive ? 'Published' : 'Draft');
   getElement('dataset-summary').replaceChildren(parts.filter(Boolean).join(' · '), ' ', status);
   if (dataset.isPrivate) getElement('back-link').href = '/datasets/mine';
