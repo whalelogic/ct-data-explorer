@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { createCompatibleProvider } from '../src/services/ai/compatible-provider.js';
 import { draftSummary } from '../src/services/ai/index.js';
@@ -54,13 +55,50 @@ test('a provider error exposes only an HTTP status', async () => {
     name: 'openai', apiKey: 'testing-key', endpoint: 'https://example.invalid/chat/completions',
     model: 'example-model', timeoutMs: 1000,
     fetcher: async (_url, { body }) => {
-      assert.equal(JSON.parse(body).max_completion_tokens, 2048);
+      const payload = JSON.parse(body);
+      assert.equal(payload.max_completion_tokens, 2048);
+      assert.equal(payload.store, false);
       return Response.json({ error: 'Sensitive provider error body' }, { status: 401 });
     },
   });
   await assert.rejects(provider.complete({ system: 'Test', messages: [], maxTokens: 2048 }), {
     status: 401, message: 'Provider request failed',
   });
+});
+
+test('private chat requires a dedicated credential, model and trusted compatible endpoint', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    const { getZdrAiProvider, isZdrAiAvailable } = await import(process.argv[1]);
+    if (process.env.AI_ZDR_BASE_URL.startsWith('http:')) {
+      assert.equal(isZdrAiAvailable(), false);
+      assert.equal(getZdrAiProvider(), null);
+    } else {
+      globalThis.fetch = async (endpoint, { body, headers }) => {
+        assert.equal(endpoint, 'https://example.invalid/private/v1/chat/completions');
+        assert.equal(headers.Authorization, 'Bearer private-test-key');
+        assert.equal(JSON.parse(body).model, 'private-model');
+        return Response.json({ choices: [{ message: { content: 'Test.' } }] });
+      };
+      assert.equal(isZdrAiAvailable(), true);
+      await getZdrAiProvider().complete({ system: 'Test', messages: [] });
+    }
+  `;
+  const moduleUrl = new URL('../src/services/ai/providers.js', import.meta.url).href;
+  for (const scheme of ['https', 'http']) {
+    execFileSync(process.execPath, ['--input-type=module', '--eval', script, moduleUrl], {
+      env: {
+        NODE_ENV: 'test',
+        DOTENV_CONFIG_PATH: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        AI_COMPATIBLE_API_KEY: 'public-test-key',
+        AI_ZDR_PROVIDER: 'compatible',
+        AI_ZDR_API_KEY: 'private-test-key',
+        AI_ZDR_MODEL: 'private-model',
+        AI_ZDR_BASE_URL: `${scheme}://example.invalid/private/v1`,
+      },
+      timeout: 5000,
+    });
+  }
 });
 
 test('AI summaries keep private and record comparison data on the server', async () => {

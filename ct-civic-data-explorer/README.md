@@ -14,7 +14,7 @@ Dataset **Settings** control the shared names, field order, formatting, and appe
 
 ## Set up AI
 
-Open **AI chat** to ask about published datasets or start a report. Answers link to the datasets used and show the source, reporting period, and relevant fields or places when available. Owners can opt in to AI use of private uploads for the current chat.
+Open **AI chat** to ask about published datasets or start a report. Answers link to the datasets used and show the source, reporting period, and relevant fields or places when available. Signed-in chat automatically includes the account's private uploads when a dedicated Zero Data Retention provider is configured.
 
 Add provider credentials to the app environment and restart it. Administrators choose the provider and model under **AI settings**.
 
@@ -26,6 +26,8 @@ Add provider credentials to the app environment and restart it. Administrators c
 | OpenAI-compatible | `AI_COMPATIBLE_API_KEY`, `AI_COMPATIBLE_BASE_URL` | Set a model ID |
 
 For compatible providers, use a trusted HTTPS API base such as `https://provider.example/v1` and a model with tool support. Set `AI_PROVIDER` and optionally `AI_MODEL` to choose initial defaults, or set `AI_PROVIDER=none` to start with AI disabled. Browsing, reporting, and PDF export work without an AI provider.
+
+To enable private dataset analysis, set `AI_ZDR_PROVIDER`, `AI_ZDR_API_KEY`, and `AI_ZDR_MODEL` to the provider, project credential, and model approved for Zero Data Retention. Set `AI_ZDR_BASE_URL` for the `compatible` provider. Signed-in chat uses this dedicated provider when configured. Guest chat uses the provider selected in **AI settings**.
 
 ## Other local setups
 

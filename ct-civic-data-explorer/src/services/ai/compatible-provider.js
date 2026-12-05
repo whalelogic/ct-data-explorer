@@ -14,6 +14,7 @@ export function createCompatibleProvider({ name, apiKey, endpoint, model, timeou
           model,
           messages: allMessages,
           [name === 'openai' ? 'max_completion_tokens' : 'max_tokens']: maxTokens,
+          ...(name === 'openai' ? { store: false } : {}),
           ...(tools.length ? { tools: tools.map(toFunction), tool_choice: 'auto' } : {}),
         }),
       });

@@ -102,7 +102,7 @@ Guests share a limit of 10 AI requests per network per 10 minutes across chat an
 
 | Method | Path | Access | Purpose |
 | --- | --- | --- | --- |
-| POST | `/api/assistant` | Public (CSRF, rate-limited) | Send `{ messages: [{ role, content }], context?: { datasetId, includePrivate } }`. The assistant discovers published datasets. `datasetId` gives optional page context. The signed-in owner can consent to private dataset lookups with `includePrivate`. Returns `{ reply, proposal, citations }` with `{ datasetId, selection }` in a proposal. |
+| POST | `/api/assistant` | Public (CSRF, rate-limited) | Send `{ messages: [{ role, content }], context?: { datasetId, requiresZdr } }`. The assistant discovers published datasets and the signed-in account’s private uploads when the Zero Data Retention provider is configured. `datasetId` gives optional page context. Returns `{ reply, proposal, citations, requiresZdr }` with `{ datasetId, selection }` in a proposal. Pass `context.requiresZdr: true` on follow-ups after an answer sets `requiresZdr`. |
 
 Each citation identifies an accessible dataset version by `datasetId`, `name`, `vintage` and `version`. It includes a dataset `url`, recorded `source` and optional publisher `sourceUrl`. The `fields` and `locations` arrays identify the indicators and places from a data lookup when available. Use `fieldCount` and `locationCount` for totals when those arrays are shortened.
 

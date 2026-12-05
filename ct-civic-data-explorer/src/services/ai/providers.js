@@ -39,6 +39,25 @@ function compatibleEndpoint(baseUrl) {
   return `${url.href.replace(/\/+$/, '')}/chat/completions`;
 }
 
+const zdrProvider = process.env.AI_ZDR_PROVIDER?.trim();
+const zdrApiKey = process.env.AI_ZDR_API_KEY?.trim();
+const zdrModel = process.env.AI_ZDR_MODEL?.trim();
+const zdrEndpoint = zdrProvider === 'compatible'
+  ? compatibleEndpoint(process.env.AI_ZDR_BASE_URL)
+  : Object.hasOwn(providers, zdrProvider) && providers[zdrProvider].endpoint;
+
+export function isZdrAiAvailable() {
+  return Boolean(zdrApiKey && zdrModel && (zdrProvider === 'anthropic' || zdrEndpoint));
+}
+
+/** Use dedicated credentials for the deployment's approved zero-retention project. */
+export function getZdrAiProvider() {
+  if (!isZdrAiAvailable()) return null;
+  return createProvider({
+    name: zdrProvider, apiKey: zdrApiKey, endpoint: zdrEndpoint, model: zdrModel, timeoutMs: 60_000,
+  });
+}
+
 function isConfigured(id) {
   const provider = providers[id];
   if (id === 'none') return true;
@@ -85,8 +104,11 @@ export async function getAiProvider({ timeoutMs = 60_000 } = {}) {
   const { provider, model } = await currentSettings();
   if (!model || !isConfigured(provider)) return null;
   const { apiKey, endpoint } = providers[provider];
-  const options = { name: provider, apiKey, endpoint, model, timeoutMs };
-  return provider === 'anthropic' ? createAnthropicProvider(options) : createCompatibleProvider(options);
+  return createProvider({ name: provider, apiKey, endpoint, model, timeoutMs });
+}
+
+function createProvider(options) {
+  return options.name === 'anthropic' ? createAnthropicProvider(options) : createCompatibleProvider(options);
 }
 
 /** Provider error bodies can contain request data. Log only a status or a fixed reason. */

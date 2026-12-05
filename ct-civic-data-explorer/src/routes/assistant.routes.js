@@ -1,4 +1,4 @@
-/** The data assistant for published datasets and opted-in private uploads. */
+/** The data assistant for published datasets and the signed-in owner's private uploads. */
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
@@ -33,6 +33,7 @@ const chatSchema = z.object({
     page: z.enum(['chat', 'dashboard', 'builder', 'dataset', 'reports', 'report', 'admin', 'other']).optional(),
     datasetId: z.number().int().positive().optional(),
     datasetIds: z.array(z.number().int().positive()).max(8).optional(),
+    requiresZdr: z.boolean().optional(),
     includePrivate: z.boolean().optional(),
   }).default({}),
 });
@@ -41,5 +42,9 @@ export const assistantRouter = Router();
 
 assistantRouter.post('/', guestAiLimit, assistantLimiter, validate(chatSchema), async (request, response) => {
   const { messages, context } = request.valid.body;
-  response.json(await askAssistant(messages, context, request.user));
+  // A continuation can contain private text from an earlier answer, even without a dataset ID.
+  const requiresZdr = context.requiresZdr || context.includePrivate || (messages.length > 1 && request.session.assistantUsedZdr);
+  const answer = await askAssistant(messages, { ...context, requiresZdr }, request.user);
+  if (answer.requiresZdr) request.session.assistantUsedZdr = true;
+  response.json(answer);
 });

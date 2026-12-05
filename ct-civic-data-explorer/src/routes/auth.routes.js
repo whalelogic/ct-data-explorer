@@ -6,7 +6,7 @@ import { emailSchema, newPasswordSchema } from '../lib/schemas.js';
 import { destroySession, optionalAuth, regenerateSession, requireSignedIn } from '../middleware/auth.js';
 import { csrfProtection, csrfTokenFor } from '../middleware/csrf.js';
 import { validate } from '../middleware/validate.js';
-import { canGenerateReports, isAssistantAvailable } from '../services/ai/assistant.js';
+import { canGenerateReports, canUsePrivateAssistant, isAssistantAvailable } from '../services/ai/assistant.js';
 import { isAiAvailable } from '../services/ai/providers.js';
 import * as auth from '../services/auth.service.js';
 import { presentUser } from '../services/presenters.js';
@@ -70,13 +70,14 @@ async function startSession(req, user) {
 
 async function sessionPayload(req, user) {
   const aiAvailable = await isAiAvailable();
-  const assistantAvailable = await isAssistantAvailable(aiAvailable);
+  const assistantAvailable = isAssistantAvailable(aiAvailable, user);
   return {
     user: user ? presentUser(user) : null,
     csrfToken: csrfTokenFor(req.session),
     features: {
       aiSummary: aiAvailable,
       assistant: assistantAvailable,
+      assistantPrivate: canUsePrivateAssistant(user),
       assistantReports: assistantAvailable && canGenerateReports(user),
     },
   };

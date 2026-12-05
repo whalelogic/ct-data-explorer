@@ -36,6 +36,7 @@ async function createGuestClient(app, { expectAssistant = false } = {}) {
   const agent = request.agent(app);
   const response = await agent.get('/api/auth/session').expect(200);
   assert.equal(response.body.user, null);
+  assert.equal(response.body.features.assistantPrivate, false);
   if (expectAssistant) {
     assert.equal(response.body.features.assistant, true);
     assert.equal(response.body.features.assistantReports, true);
@@ -881,7 +882,9 @@ test('the data assistant reads published figures, keeps record values private an
     ]);
     setAssistantClientForTests(figures);
     const session = await staff.agent.get('/api/auth/me').expect(200);
-    assert.deepEqual(session.body.features, { aiSummary: session.body.features.aiSummary, assistant: true, assistantReports: true });
+    assert.deepEqual(session.body.features, {
+      aiSummary: session.body.features.aiSummary, assistant: true, assistantPrivate: false, assistantReports: true,
+    });
     const answer = await sendWriteRequest(staff, 'post', '/api/assistant', {
       messages: [{ role: 'user', content: 'What is the average population?' }],
       context: { page: 'chat' },
@@ -1084,10 +1087,10 @@ test('only the uploader can access a private dataset or any report using it', {
       { tool: 'describe_dataset', input: { dataset_id: id } },
       { text: 'That dataset is unavailable.' },
     ]);
-    setAssistantClientForTests(scripted);
+    setAssistantClientForTests(scripted, { zdr: true });
     const unauthorized = await sendWriteRequest(admin, 'post', '/api/assistant', {
       messages: [{ role: 'user', content: 'Describe this dataset' }],
-      context: { page: 'chat', datasetId: id, includePrivate: true },
+      context: { page: 'chat', datasetId: id },
     }).expect(200);
     assert.deepEqual(unauthorized.body.citations, []);
     assert.equal(lastToolResult(scripted).is_error, true);
@@ -1099,9 +1102,17 @@ test('only the uploader can access a private dataset or any report using it', {
       { text: 'That dataset is unavailable.' },
     ]);
     setAssistantClientForTests(publicChat);
+    for (const context of [{ datasetId: id }, { includePrivate: true }]) {
+      const unavailable = await sendWriteRequest(staff, 'post', '/api/assistant', {
+        messages: [{ role: 'user', content: 'What does this dataset cover?' }],
+        context,
+      }).expect(503);
+      assert.match(unavailable.body.error, /zero-data-retention provider/);
+      assert.equal(publicChat.requests.length, 0);
+    }
     await sendWriteRequest(staff, 'post', '/api/assistant', {
       messages: [{ role: 'user', content: 'What data is available?' }],
-      context: { page: 'chat', datasetId: id },
+      context: { page: 'chat' },
     }).expect(200);
     assert.doesNotMatch(publicChat.requests[0].messages[0].content[0].text, /Open dataset:/);
     const publicCatalog = JSON.parse(publicChat.requests[1].messages.at(-1).content[0].content);
@@ -1122,11 +1133,12 @@ test('only the uploader can access a private dataset or any report using it', {
       { tool: 'describe_dataset', input: { dataset_id: id } },
       { text: 'That dataset is unavailable.' },
     ]);
-    setAssistantClientForTests(guestChat);
+    setAssistantClientForTests(guestChat, { zdr: true });
     const guestResponse = await sendWriteRequest(guest, 'post', '/api/assistant', {
       messages: [{ role: 'user', content: 'What data is available?' }],
-      context: { page: 'chat', datasetId: id, includePrivate: true },
+      context: { page: 'chat', datasetId: id },
     }).expect(200);
+    assert.equal(guestResponse.body.requiresZdr, false);
     assert.deepEqual(guestResponse.body.citations, []);
     assert.doesNotMatch(guestChat.requests[0].messages[0].content[0].text, /Open dataset:/);
     const guestCatalog = JSON.parse(guestChat.requests[1].messages.at(-1).content[0].content);
@@ -1145,29 +1157,41 @@ test('only the uploader can access a private dataset or any report using it', {
       } },
       { text: 'Andover has 54,321 clients.' },
     ]);
-    setAssistantClientForTests(ownerChat);
-    await sendWriteRequest(staff, 'post', '/api/assistant', {
-      messages: [{ role: 'user', content: 'How many clients does Andover have?' }],
-      context: { page: 'chat', datasetIds: [id] },
-    }).expect(404);
-    assert.equal(ownerChat.requests.length, 0);
+    setAssistantClientForTests(ownerChat, { zdr: true });
+    const session = await staff.agent.get('/api/auth/me').expect(200);
+    assert.equal(session.body.features.assistantPrivate, true);
     const ownerAnswer = await sendWriteRequest(staff, 'post', '/api/assistant', {
       messages: [{ role: 'user', content: 'How many clients does Andover have?' }],
-      context: { page: 'chat', includePrivate: true },
+      context: { page: 'chat', datasetId: id },
     }).expect(200);
+    assert.equal(ownerAnswer.body.requiresZdr, true);
     assert.deepEqual(ownerAnswer.body.citations.map(({ datasetId, sourceUrl, fields, locations }) =>
       ({ datasetId, sourceUrl, fields, locations })), [
       { datasetId: id, sourceUrl: privateSourceUrl, fields: ['Clients'], locations: ['Andover'] },
       { datasetId: published.body.id, sourceUrl: undefined, fields: ['Clients'], locations: ['Andover'] },
     ]);
     const ownerCatalog = JSON.parse(ownerChat.requests[1].messages.at(-1).content[0].content);
-    assert.ok(ownerCatalog.some((dataset) => dataset.id === id));
-    assert.ok(ownerCatalog.some((dataset) => dataset.id === second.body.id));
+    assert.ok(ownerCatalog.some((dataset) => dataset.id === id && dataset.isPrivate));
+    assert.ok(ownerCatalog.some((dataset) => dataset.id === second.body.id && dataset.isPrivate));
     assert.deepEqual(JSON.parse(lastToolResult(ownerChat).content).values, {
       [`d${id}:c1`]: { Andover: '54,321' },
       [`d${published.body.id}:c1`]: { Andover: '19' },
     });
     assert.ok(!JSON.stringify(ownerChat.requests).includes('unshared-label'));
+
+    const fallback = scriptedClaude([]);
+    setAssistantClientForTests(fallback);
+    const continuation = [
+      { role: 'user', content: 'How many clients does Andover have?' },
+      { role: 'assistant', content: ownerAnswer.body.reply },
+      { role: 'user', content: 'Can you repeat that?' },
+    ];
+    await sendWriteRequest(staff, 'post', '/api/assistant', { messages: continuation }).expect(503);
+    await sendWriteRequest(staff, 'post', '/api/assistant', {
+      messages: [continuation[2]],
+      context: { page: 'chat', requiresZdr: true },
+    }).expect(503);
+    assert.equal(fallback.requests.length, 0);
   } finally {
     setAssistantClientForTests(undefined);
     await removeTestData(userIds, testTag);

@@ -38,6 +38,7 @@ test('guest chat and report summaries share a per-network request limit', {
   const guest = request.agent(app);
   const { body: session } = await guest.get('/api/auth/session').expect(200);
   assert.equal(session.user, null);
+  assert.equal(session.features.assistantPrivate, false);
   assert.ok(session.csrfToken);
   for (let i = 0; i < 10; i += 1) {
     await guest.post('/api/assistant').set('X-CSRF-Token', session.csrfToken).send({}).expect(400);

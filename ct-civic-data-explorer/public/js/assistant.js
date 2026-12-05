@@ -20,8 +20,6 @@ async function initializeChat() {
   const scroller = byId('chat-scroll');
   const latestButton = byId('chat-latest');
   const suggestionsPanel = byId('chat-suggestions');
-  const privateConsent = byId('chat-include-private');
-  privateConsent.checked = false;
   const startOver = byId('new-chat');
   const log = byId('chat-log');
   const input = byId('chat-message');
@@ -29,22 +27,18 @@ async function initializeChat() {
   const status = byId('chat-status');
   const linkedId = Number(new URLSearchParams(location.search).get('dataset'));
   const datasetId = Number.isSafeInteger(linkedId) && linkedId > 0 ? linkedId : undefined;
-  const privateDatasets = user ? await api('/datasets?scope=private') : [];
-  byId('chat-private-consent').hidden = !privateDatasets.some((dataset) => dataset.isActive);
-  const linkedPrivateDataset = privateDatasets.some((dataset) => dataset.id === datasetId);
   const messages = [];
   let sending = false;
+  let requiresZdr = false;
 
   function updateControls() {
     startOver.disabled = sending;
-    privateConsent.disabled = sending;
     sendButton.disabled = sending;
     input.readOnly = sending;
   }
 
   function showSuggestions() {
-    const hasDatasetContext = datasetId && (!linkedPrivateDataset || privateConsent.checked);
-    const suggestions = hasDatasetContext
+    const suggestions = datasetId
       ? [['About this dataset', 'What does this dataset cover?'], ['Explore indicators', 'Which indicators are available?']]
       : [['Find datasets', 'What data is available?'], ['Compare towns', 'Compare Hartford and New Haven by population.']];
     if (features.assistantReports) suggestions.push(['Build a report', 'Help me build a report.']);
@@ -79,6 +73,7 @@ async function initializeChat() {
 
   function resetConversation() {
     messages.length = 0;
+    requiresZdr = false;
     log.replaceChildren();
     setConversation(false);
     showStatus(status, '');
@@ -117,13 +112,14 @@ async function initializeChat() {
     try {
       const history = messages.slice(-MAX_HISTORY);
       if (history[0]?.role === 'assistant') history.shift();
-      const { reply, proposal, citations = [] } = await api('/assistant', {
+      const { reply, proposal, citations = [], requiresZdr: usedZdr } = await api('/assistant', {
         method: 'POST',
         json: {
           messages: [...history, prompt],
-          context: { page: 'chat', datasetId, includePrivate: privateConsent.checked },
+          context: { page: 'chat', datasetId, ...(requiresZdr ? { requiresZdr } : {}) },
         },
       });
+      requiresZdr ||= usedZdr === true;
       messages.push(prompt, { role: 'assistant', content: reply.slice(0, 4000) });
       const follow = atLatest();
       const answer = h('div', { class: 'assistant-message' },
@@ -145,12 +141,7 @@ async function initializeChat() {
     }
   }
 
-  privateConsent.addEventListener('change', () => {
-    if (!privateConsent.checked) resetConversation();
-    else if (!messages.length) showSuggestions();
-  });
   startOver.addEventListener('click', () => {
-    privateConsent.checked = false;
     resetConversation();
     input.value = '';
     input.focus();

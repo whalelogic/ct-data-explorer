@@ -21,6 +21,7 @@ let datasetId;
 let isAdmin = false;
 let isSignedIn = false;
 let assistantAvailable = false;
+let privateAssistantAvailable = false;
 let currentOverview;
 let previewOffset = 0;
 let fieldCuration;
@@ -43,6 +44,7 @@ async function initializeDatasetPage() {
   isSignedIn = Boolean(user);
   isAdmin = user?.role === 'admin';
   assistantAvailable = features.assistant;
+  privateAssistantAvailable = features.assistantPrivate;
   getElement('back-link').href = isAdmin ? '/admin' : '/';
   getElement('previous').addEventListener('click', loadPreviousPage);
   getElement('next').addEventListener('click', loadNextPage);
@@ -138,7 +140,7 @@ function renderDatasetHeader(dataset) {
   reportLink.hidden = !canReport;
   reportLink.href = `/builder?dataset=${dataset.id}`;
   const askAiLink = getElement('ask-ai');
-  askAiLink.hidden = !canReport || !assistantAvailable;
+  askAiLink.hidden = !canReport || !(dataset.isPrivate ? privateAssistantAvailable : assistantAvailable);
   askAiLink.href = `/chat?dataset=${dataset.id}`;
   getElement('finish-setup').hidden = !canCurateDataset() || dataset.isActive;
   const badge = getElement('settings-badge');

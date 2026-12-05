@@ -6,12 +6,13 @@ import { trackDatasetAccess, trackDatasetUsage, trackReportUsage } from '../data
 import { presentDataset } from '../presenters.js';
 import { buildReport } from '../reports.service.js';
 import { CALCULATIONS, selectionSchema } from '../selection.js';
-import { aiFailureReason, getAiProvider, isAiAvailable } from './providers.js';
+import { aiFailureReason, getAiProvider, getZdrAiProvider, isZdrAiAvailable } from './providers.js';
 
 const MAX_TOOL_ROUNDS = 8;
 const MAX_TOOL_RESULT_CHARS = 45_000;
 const MAX_CITED_FIELDS = 8;
 const MAX_CITED_LOCATIONS = 6;
+const ZDR_UNAVAILABLE = 'Chat about private datasets requires a zero-data-retention provider. Ask an administrator to configure it.';
 // The bundled town profile uses the publisher's 2024 ACS 5-year release.
 const ACS_2024_SOURCE_URL = 'https://www.census.gov/data/developers/data-sets/acs-5year/2024.html';
 const SUMMARY_CALCULATIONS = CALCULATIONS.filter((value) => value !== 'ratio' && value !== 'average_filled');
@@ -21,12 +22,19 @@ export function canGenerateReports(user) {
 }
 
 let testClient;
-export function setAssistantClientForTests(replacement) {
-  testClient = replacement;
+export function setAssistantClientForTests(client, { zdr = false } = {}) {
+  testClient = client && {
+    complete: (request) => client.beta.messages.create(request),
+    zdr,
+  };
 }
 
-export async function isAssistantAvailable(providerAvailable) {
-  return Boolean(testClient) || (providerAvailable ?? isAiAvailable());
+export function canUsePrivateAssistant(user) {
+  return Boolean(user) && (testClient?.zdr ?? isZdrAiAvailable());
+}
+
+export function isAssistantAvailable(providerAvailable, user) {
+  return Boolean(testClient) || canUsePrivateAssistant(user) || providerAvailable;
 }
 
 const SYSTEM_PROMPT = `You are the data assistant in CT Civic Data Explorer. Help people discover data and build reports from the available datasets.
@@ -34,6 +42,7 @@ const SYSTEM_PROMPT = `You are the data assistant in CT Civic Data Explorer. Hel
 - Look up the datasets and figures needed for each answer, including follow-up questions. Earlier chat messages do not verify a source. The app adds source links from successful lookups, so do not include URLs yourself.
 - When recommending datasets from the catalog, use their exact titles. Call describe_dataset before answering questions about a dataset's fields or coverage.
 - Find datasets yourself with list_datasets and use describe_dataset to check the exact indicator keys. Use the open dataset in app context when the person asks about "this dataset". Ask which dataset they mean only if they cannot be distinguished from the question and the available data.
+- When asked about the user's uploads, look for catalog entries marked private. These belong to the current account.
 - The first comparison indicator is primary and the remainder are secondary.
 - For cross-dataset or statewide analysis, call comparison_options to see compatible row fields or geographic levels and then compare_datasets. Use exact row names from the tools. Prefer source observations. Only request sum or average when appropriate for the indicator. Never add percentages, rates or overlapping geographies. A correlation is descriptive, never evidence of causation.
 - Use get_figures for a single dataset with an existing geography and optional summaries. For numeric record-based analysis use compare_datasets. Never infer details about anonymized rows.
@@ -90,35 +99,37 @@ const TOOLS = [
 ];
 
 export async function askAssistant(history, context, user) {
-  const complete = testClient
-    ? (request) => testClient.beta.messages.create(request)
-    : (await getAiProvider())?.complete;
-  if (!complete) throw new HttpError(503, 'AI chat is unavailable. An administrator can enable it in AI settings.');
+  const includePrivate = canUsePrivateAssistant(user);
+  if (context.requiresZdr && !includePrivate) throw new HttpError(503, ZDR_UNAVAILABLE);
 
   const state = {
     proposal: null,
     citations: new Map(),
     catalog: [],
     scope: new Set(context.datasetIds ?? []),
-    includePrivate: Boolean(user) && context.includePrivate === true,
+    includePrivate,
   };
+  const appContext = await describeContext(state, user, context.datasetId);
+  const provider = testClient ?? (includePrivate ? getZdrAiProvider() : await getAiProvider());
+  if (!provider) throw new HttpError(503, 'AI chat is unavailable. An administrator can enable it in AI settings.');
+  const retention = { requiresZdr: includePrivate };
   const messages = history.map((turn) => ({ ...turn }));
   const last = messages.at(-1);
   last.content = [
-    { type: 'text', text: await describeContext(state, user, context.datasetId) },
+    { type: 'text', text: appContext },
     { type: 'text', text: last.content },
   ];
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     let response;
     try {
-      response = await complete({ system: SYSTEM_PROMPT, messages, tools: TOOLS, maxTokens: 4096 });
+      response = await provider.complete({ system: SYSTEM_PROMPT, messages, tools: TOOLS, maxTokens: 4096 });
     } catch (error) {
       console.error(`[ai] assistant request failed: ${aiFailureReason(error)}`);
       throw new HttpError(502, 'The assistant is unavailable right now. Try again in a moment.');
     }
     if (response.stop_reason === 'refusal') {
-      return { reply: 'Try asking a different question about the data.', proposal: null, citations: [] };
+      return { reply: 'Try asking a different question about the data.', proposal: null, citations: [], ...retention };
     }
     const calls = response.content.filter((block) => block.type === 'tool_use');
     if (calls.length === 0) {
@@ -129,12 +140,14 @@ export async function askAssistant(history, context, user) {
           reply: 'I could not verify an answer from an available dataset. Try naming a dataset, place, or indicator.',
           proposal: null,
           citations,
+          ...retention,
         };
       }
       return {
         reply: reply || (state.proposal ? 'Your report is ready to open in the builder.' : 'I found these data sources.'),
         proposal: state.proposal,
         citations,
+        ...retention,
       };
     }
     messages.push({ role: 'assistant', content: response.content });
@@ -145,7 +158,12 @@ export async function askAssistant(history, context, user) {
     messages.push({ role: 'user', content: results });
   }
 
-  return { reply: 'That took too many steps. Try a narrower question.', proposal: state.proposal, citations: citationsForReply(state, '') };
+  return {
+    reply: 'That took too many steps. Try a narrower question.',
+    proposal: state.proposal,
+    citations: citationsForReply(state, ''),
+    ...retention,
+  };
 }
 
 async function describeContext(state, user, datasetHint) {
@@ -153,7 +171,7 @@ async function describeContext(state, user, datasetHint) {
   const ids = state.scope.size ? state.scope : datasetHint ? [datasetHint] : [];
   for (const id of ids) {
     try {
-      const dataset = presentDataset(await requireAssistantDataset(id, user, state));
+      const dataset = presentDataset(await requireAssistantDataset(id, user, state, { explicitContext: true }));
       lines.push(`Open dataset: id ${dataset.id}, ${JSON.stringify(dataset.displayName)} (${JSON.stringify(dataset.vintage)}).`);
     } catch (error) {
       if (state.scope.size || !(error instanceof HttpError) || error.status !== 404) throw error;
@@ -230,11 +248,12 @@ function citationsForReply(state, reply) {
   }));
 }
 
-async function requireAssistantDataset(id, user, state) {
+async function requireAssistantDataset(id, user, state, { explicitContext = false } = {}) {
   if (!Number.isSafeInteger(id) || id <= 0) {
     throw new HttpError(404, 'Dataset not found in this chat.');
   }
   const dataset = await requireAccessibleDataset(id, user, { activeOnly: true });
+  if (explicitContext && dataset.is_private && !state.includePrivate) throw new HttpError(503, ZDR_UNAVAILABLE);
   if (!canUseDataset(dataset, state)) {
     throw new HttpError(404, 'Dataset not found in this chat.');
   }
@@ -347,6 +366,7 @@ const HANDLERS = {
         source: dataset.source,
         description: dataset.description || undefined,
         dataFormat: dataset.dataFormat,
+        isPrivate: dataset.isPrivate,
       })),
     };
   },
