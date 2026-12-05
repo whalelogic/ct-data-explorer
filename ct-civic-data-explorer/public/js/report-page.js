@@ -6,7 +6,7 @@
 import { api, loadSession } from './api.js';
 import { renderReport } from './report-view.js';
 import { renderReportDetails } from './report-details.js';
-import { boot, downloadBlob, formatDate, renderHeader, showStatus } from './layout.js';
+import { boot, downloadBlob, formatDate, privateBadge, renderHeader, showStatus } from './layout.js';
 
 let savedReport = null;
 
@@ -46,6 +46,7 @@ async function initializeViewer() {
 
   getElement('edit-report').href = `/builder?report=${savedReport.id}`;
   getElement('edit-report').textContent = savedReport.createdBy.id === user.id ? 'Edit in builder' : 'Open a copy in builder';
+  getElement('copy-link').hidden = savedReport.isPrivate;
   getElement('copy-link').addEventListener('click', copyLink);
   getElement('viewer-pdf').addEventListener('click', exportPdf);
   getElement('viewer-actions').hidden = isEmbedded;
@@ -59,9 +60,13 @@ async function initializeViewer() {
 
 function renderMeta(user, data) {
   const dataset = `${savedReport.dataset.displayName || savedReport.dataset.name}, ${savedReport.dataset.vintage}`;
+  const additionalCount = new Set(savedReport.selection?.comparison?.sources.map((source) => source.datasetId)).size - 1;
+  const datasets = additionalCount > 0 ? `${dataset} + ${additionalCount} more` : dataset;
   const owner = savedReport.createdBy.id === user.id ? 'you' : savedReport.createdBy.name;
   const rows = savedReport.allRows ? `all ${data.places.length} rows` : `${data.places.length} ${data.places.length === 1 ? 'row' : 'rows'}`;
-  getElement('viewer-meta').textContent = `${dataset} · ${rows} · Saved by ${owner}, ${formatDate(savedReport.updatedAt)}`;
+  const meta = getElement('viewer-meta');
+  meta.textContent = [datasets, rows, `Saved by ${owner}, ${formatDate(savedReport.updatedAt)}`].join(' · ');
+  if (savedReport.isPrivate) meta.append(' ', privateBadge());
 }
 
 async function copyLink() {

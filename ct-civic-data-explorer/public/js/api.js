@@ -1,7 +1,6 @@
 /** Fetch wrapper for the JSON API: sends the CSRF token, turns error responses into ApiError. */
 
 let csrfToken = '';
-let lastSession = null;
 
 export class ApiError extends Error {
   constructor(message, status, details) {
@@ -47,22 +46,16 @@ export async function api(path, { method = 'GET', json, form, expect = 'json' } 
   return res.status === 204 ? null : res.json();
 }
 
-/** Load the signed-in user, feature flags and CSRF token; sends the browser to sign-in if there is no session. */
-export async function loadSession() {
+/** Load the account or guest session and its CSRF token. Account pages require sign-in. */
+export async function loadSession({ allowGuest = false } = {}) {
   try {
-    const session = await api('/auth/me');
+    const session = await api(allowGuest ? '/auth/session' : '/auth/me');
     setCsrfToken(session.csrfToken);
-    lastSession = session;
     return session;
   } catch (err) {
     if (err.status === 401) redirectToSignIn();
     throw err;
   }
-}
-
-/** The session loaded by this page, for shared widgets such as the assistant. */
-export function currentSession() {
-  return lastSession;
 }
 
 function redirectToSignIn() {

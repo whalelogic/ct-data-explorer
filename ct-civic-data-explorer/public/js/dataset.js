@@ -2,17 +2,15 @@
  * Dataset page: a compact summary, then tabs.
  *   Data      the rows themselves (default for everyone)
  *   Fields    what a report can use
- *   Settings  the setup steps in order: choose fields → default comparison →
- *             names and display (optional) → publish. Approval and publishing are admin-only.
+ *   Settings  field approval → primary field → display names and formatting → publishing.
  */
 import { api, loadSession } from './api.js';
 import { h as createElement } from './dom.js';
 import { mountDatasetPresentation } from './dataset-presentation.js';
 import { mountIndicatorEditor } from './indicator-editor.js';
-import { boot, formatDate, renderHeader, showStatus } from './layout.js';
+import { boot, formatDate, privateBadge, renderHeader, showStatus } from './layout.js';
 import { mountTabs } from './tabs.js';
 import { renderShapePanel } from './data-shape.js';
-import { setAssistantContext } from './assistant.js';
 import { fieldUnitLabel } from '/shared/field-groups.js';
 
 const PAGE_SIZE = 25;
@@ -21,6 +19,9 @@ const SEARCHABLE_FIELD_COUNT = 8;
 
 let datasetId;
 let isAdmin = false;
+let isSignedIn = false;
+let assistantAvailable = false;
+let privateAssistantAvailable = false;
 let currentOverview;
 let previewOffset = 0;
 let fieldCuration;
@@ -32,7 +33,7 @@ function getElement(id) {
 }
 
 async function initializeDatasetPage() {
-  const { user } = await loadSession();
+  const { user, features } = await loadSession({ allowGuest: true });
   renderHeader(user);
 
   datasetId = new URLSearchParams(location.search).get('id');
@@ -40,8 +41,10 @@ async function initializeDatasetPage() {
     throw new Error('Choose a dataset from the dataset table.');
   }
 
-  isAdmin = user.role === 'admin';
-  setAssistantContext(() => ({ page: 'dataset', datasetId: Number(datasetId) }));
+  isSignedIn = Boolean(user);
+  isAdmin = user?.role === 'admin';
+  assistantAvailable = features.assistant;
+  privateAssistantAvailable = features.assistantPrivate;
   getElement('back-link').href = isAdmin ? '/admin' : '/';
   getElement('previous').addEventListener('click', loadPreviousPage);
   getElement('next').addEventListener('click', loadNextPage);
@@ -53,20 +56,31 @@ async function initializeDatasetPage() {
     getElement('step-approve').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   getElement('save-row-label').addEventListener('click', saveRowLabel);
-  getElement('row-label-select').addEventListener('change', (event) => {
-    getElement('save-row-label').disabled = event.target.value === event.target.dataset.saved;
+  getElement('row-label-select').addEventListener('change', () => {
+    showStatus(getElement('row-label-status'), '');
+    updatePrimaryFieldChoice();
   });
 
-  // Everyone may rename fields and set the default comparison; approval and publishing are admin-only.
-  getElement('tab-settings').hidden = false;
-  getElement('step-approve').hidden = !isAdmin;
-  getElement('step-publish').hidden = !isAdmin;
-  if (isAdmin) {
+  await loadWorkspace();
+}
+
+function canCurateDataset() {
+  return isAdmin && currentOverview && !currentOverview.dataset.isPrivate;
+}
+
+async function loadWorkspace() {
+  await loadDataset();
+  if (!currentOverview) return;
+
+  getElement('tab-settings').hidden = !isSignedIn;
+  getElement('step-approve').hidden = !canCurateDataset();
+  getElement('step-publish').hidden = !canCurateDataset();
+  if (canCurateDataset()) {
     initializeAdminControls();
   }
 
-  await loadDataset();
   tabs = mountTabs(document.querySelector('.page-tabs'), { fallback: 'data' });
+  if (!isSignedIn) return;
   await loadFieldCuration();
   await loadRowLabel();
   await mountDatasetPresentation(getElement('dataset-presentation'), datasetId, async () => {
@@ -108,11 +122,14 @@ function renderDatasetHeader(dataset) {
     `${dataset.rowCount.toLocaleString('en-US')} ${dataset.rowCount === 1 ? 'row' : 'rows'}`,
     `${fieldCount} ${fieldCount === 1 ? 'field' : 'fields'}`,
   ];
-  if (isAdmin) {
+  if (isAdmin || dataset.isPrivate) {
     parts.push(`version ${dataset.version}`);
   }
-  const status = createElement('span', { class: dataset.isActive ? 'tag active' : 'tag' }, dataset.isActive ? 'Published' : 'Draft');
+  const status = dataset.isPrivate
+    ? privateBadge()
+    : createElement('span', { class: dataset.isActive ? 'tag active' : 'tag' }, dataset.isActive ? 'Published' : 'Draft');
   getElement('dataset-summary').replaceChildren(parts.filter(Boolean).join(' · '), ' ', status);
+  if (dataset.isPrivate) getElement('back-link').href = '/datasets/mine';
 
   const description = getElement('dataset-description');
   description.textContent = dataset.description;
@@ -122,9 +139,12 @@ function renderDatasetHeader(dataset) {
   const reportLink = getElement('make-report');
   reportLink.hidden = !canReport;
   reportLink.href = `/builder?dataset=${dataset.id}`;
-  getElement('finish-setup').hidden = !isAdmin || dataset.isActive;
+  const askAiLink = getElement('ask-ai');
+  askAiLink.hidden = !canReport || !(dataset.isPrivate ? privateAssistantAvailable : assistantAvailable);
+  askAiLink.href = `/chat?dataset=${dataset.id}`;
+  getElement('finish-setup').hidden = !canCurateDataset() || dataset.isActive;
   const badge = getElement('settings-badge');
-  badge.hidden = !isAdmin || dataset.isActive;
+  badge.hidden = !canCurateDataset() || dataset.isActive;
   badge.textContent = 'Needs setup';
 }
 
@@ -141,7 +161,7 @@ function renderUploadNotes(dataset) {
 
 // ---- Fields tab -----------------------------------------------------------------------------
 
-function renderFieldCards(indicators) {
+function renderFieldCards(indicators, primaryKey) {
   const container = getElement('field-cards');
   container.replaceChildren();
   // Usable fields first; administrators also see hidden columns, marked as such.
@@ -150,7 +170,9 @@ function renderFieldCards(indicators) {
     const isUsable = isUsableField(field);
     const card = createElement('div', { class: isUsable ? 'field-card' : 'field-card is-hidden' });
     let kind = fieldUnitLabel(field);
-    if (!isUsable) {
+    if (field.key === primaryKey) {
+      kind = `${kind} · primary field`;
+    } else if (!isUsable) {
       kind = `${kind} · hidden from reports`;
     }
     if (field.derivation === 'ratio') {
@@ -167,13 +189,13 @@ function renderFieldCards(indicators) {
   }
   const empty = getElement('fields-empty');
   empty.hidden = ordered.some(isUsableField);
-  empty.textContent = isAdmin ? 'No fields are approved yet. Choose them in Settings.' : 'No fields are available yet.';
+  empty.textContent = canCurateDataset() ? 'No fields are approved yet. Choose them in Settings.' : 'No fields are available yet.';
   renderUnapprovedNote();
 }
 
 function renderUnapprovedNote() {
   const note = getElement('unapproved-note');
-  if (!isAdmin || !fieldCuration) {
+  if (!canCurateDataset() || !fieldCuration) {
     note.hidden = true;
     return;
   }
@@ -182,59 +204,88 @@ function renderUnapprovedNote() {
   note.textContent = `${hiddenCount} ${hiddenCount === 1 ? 'column is' : 'columns are'} hidden from reports. Change this in Settings.`;
 }
 
-// ---- Settings: default comparison -----------------------------------------------------------
+// ---- Settings: primary field ----------------------------------------------------------------
 
-/**
- * Source-row datasets can compare by any identifier column or approved text field.
- * With only one candidate there is nothing to choose, so the step just states it.
- */
 async function loadRowLabel() {
-  let settings;
+  getElement('row-label-panel').hidden = false;
   try {
-    settings = await api(`/datasets/${datasetId}/row-label`);
-  } catch {
-    getElement('row-label-panel').hidden = true;
-    return;
+    renderPrimaryField(await api(`/datasets/${datasetId}/row-label`));
+    showStatus(getElement('row-label-status'), '');
+  } catch (error) {
+    showStatus(getElement('row-label-status'), error.message, 'error');
   }
-  getElement('row-label-panel').hidden = !settings.canChange;
+}
+
+function renderPrimaryField(settings) {
   const current = settings.candidates.find((candidate) => candidate.key === settings.rowLabelKey);
-  const description = current?.isTown ? ' (Connecticut towns, counties and planning regions)' : '';
-  getElement('row-label-current').replaceChildren(
-    'Reports start by comparing ',
-    createElement('strong', {}, current?.label ?? 'each spreadsheet row'),
-    `${description}.`,
-  );
+  const label = current?.label ?? currentOverview.shape.rowColumn?.label;
+  const currentLabel = getElement('row-label-current');
+  currentLabel.replaceChildren();
+  if (label) {
+    currentLabel.append('Currently using ', createElement('strong', {}, label), '.');
+  } else {
+    currentLabel.textContent = 'Rows are labeled by their spreadsheet row numbers.';
+  }
 
   const canChoose = settings.candidates.length > 1;
-  getElement('row-label-only').hidden = canChoose || !isAdmin;
-  getElement('row-label-change').hidden = !canChoose;
+  getElement('row-label-only').hidden = canChoose || !canCurateDataset();
   const select = getElement('row-label-select');
+  getElement('row-label-change').hidden = !settings.canChange || !settings.candidates.length;
   select.replaceChildren();
-  for (const candidate of settings.candidates) {
-    const label = candidate.isTown ? `${candidate.label} (Connecticut places)` : candidate.label;
-    select.append(createElement('option', { value: candidate.key }, label));
+  if (!current) {
+    select.append(createElement('option', { value: '', disabled: true }, 'Choose a field'));
   }
-  select.value = settings.rowLabelKey ?? '';
+  for (const candidate of settings.candidates) {
+    const sourceName = candidate.sourceLabel && candidate.sourceLabel !== candidate.label ? ` (${candidate.sourceLabel})` : '';
+    select.append(createElement('option', { value: candidate.key }, `${candidate.label}${sourceName}`));
+  }
+  select.value = current?.key ?? '';
   select.dataset.saved = select.value;
-  getElement('save-row-label').disabled = true;
+  select.disabled = !canChoose && Boolean(current);
+  updatePrimaryFieldChoice();
+}
+
+function updatePrimaryFieldChoice() {
+  const select = getElement('row-label-select');
+  getElement('save-row-label').disabled = select.disabled || !select.value || select.value === select.dataset.saved;
+  renderPrimaryFieldSamples(select.value);
+}
+
+function renderPrimaryFieldSamples(key) {
+  const samples = getElement('row-label-samples');
+  const preview = currentOverview?.preview;
+  const columnIndex = preview?.columns?.findIndex((column) => column.key === key) ?? -1;
+  const values = new Set();
+  if (columnIndex >= 0) {
+    for (const row of preview.rows) {
+      const value = String(row.cells[columnIndex]?.value ?? '').trim();
+      if (value) values.add(value);
+      if (values.size === 3) break;
+    }
+  }
+  samples.hidden = !values.size;
+  samples.textContent = values.size ? `Sample values · ${[...values].join(' · ')}` : '';
 }
 
 async function saveRowLabel() {
   const status = getElement('row-label-status');
   const button = getElement('save-row-label');
+  const select = getElement('row-label-select');
   button.disabled = true;
+  select.disabled = true;
   try {
     const settings = await api(`/datasets/${datasetId}/row-label`, {
       method: 'PUT',
-      json: { rowLabelKey: getElement('row-label-select').value },
+      json: { rowLabelKey: select.value },
     });
     const chosen = settings.candidates.find((candidate) => candidate.key === settings.rowLabelKey);
-    showStatus(status, `New reports will compare ${chosen?.label ?? 'the chosen column'}.`, 'ok');
+    showStatus(status, `New reports will compare by ${chosen?.label ?? 'the chosen field'}.`, 'ok');
     await loadDataset();
-    await loadRowLabel();
+    renderPrimaryField(settings);
   } catch (error) {
     showStatus(status, error.message, 'error');
-    button.disabled = false;
+    select.disabled = false;
+    updatePrimaryFieldChoice();
   }
 }
 
@@ -343,7 +394,7 @@ function changeVisibleFieldApproval(isApproved) {
 }
 
 async function loadFieldCuration() {
-  if (!isAdmin) {
+  if (!canCurateDataset()) {
     return;
   }
   fieldCuration = await api(`/datasets/${datasetId}/curation`);
@@ -383,7 +434,7 @@ async function saveFieldCuration() {
 
 /** Publish stays disabled until fields are chosen and saved, and says why. */
 function renderPublishStep() {
-  if (!isAdmin || !currentOverview) {
+  if (!canCurateDataset()) {
     return;
   }
   const { dataset } = currentOverview;
@@ -461,23 +512,24 @@ function renderDataset({ dataset, shape, indicators, preview }) {
   renderShapePanel(getElement('data-shape'), {
     shape,
     fields: indicators.filter(isUsableField),
-    emptyFieldsText: isAdmin ? 'Choose which columns reports may use in Settings.' : 'No columns are available yet.',
+    emptyFieldsText: canCurateDataset() ? 'Choose which columns reports may use in Settings.' : 'No columns are available yet.',
   });
-  renderFieldCards(indicators);
+  renderFieldCards(indicators, shape.rowColumn?.key);
   renderDataPreview(dataset, shape, indicators, preview);
-  renderUploadNotes(dataset);
+  renderPrimaryFieldSamples(getElement('row-label-select').value);
+  if (isSignedIn) renderUploadNotes(dataset);
   renderPublishStep();
 }
 
 /**
- * The preview leads with the column that names each row, highlighted as "Rows", then one
+ * The preview leads with the column that identifies each row, highlighted as "Primary field", then one
  * column per field with its type underneath. Admins also see hidden columns, marked.
  */
 function renderDataPreview(dataset, shape, indicators, preview) {
   const isRecordDataset = dataset.dataFormat === 'records';
   const columns = previewColumns(isRecordDataset, shape, indicators, preview);
   const table = createElement('table', { class: 'data shape-table' });
-  const captionText = `${dataset.name}, ${dataset.vintage}, version ${dataset.version}`;
+  const captionText = `${dataset.displayName || dataset.name}, ${dataset.vintage}, version ${dataset.version}`;
   table.append(createElement('caption', { class: 'sr-only' }, captionText));
   const headingRow = createElement('tr');
   for (const column of columns) {
@@ -502,7 +554,7 @@ function renderDataPreview(dataset, shape, indicators, preview) {
   if (preview.total) {
     const firstRow = preview.rows.length ? previewOffset + 1 : 0;
     const lastRow = previewOffset + preview.rows.length;
-    summary = `Showing rows ${firstRow}–${lastRow} of ${preview.total.toLocaleString('en-US')}. Blank values are shown as N/A.`;
+    summary = `Showing rows ${firstRow}–${lastRow} of ${preview.total.toLocaleString('en-US')}.`;
   }
   getElement('preview-summary').textContent = summary;
   getElement('previous').disabled = previewOffset === 0;
@@ -512,7 +564,7 @@ function renderDataPreview(dataset, shape, indicators, preview) {
 /** Column descriptors: heading text, a type caption, and how to read each row's cell. */
 function previewColumns(isRecordDataset, shape, indicators, preview) {
   if (!isRecordDataset) {
-    const rowLabel = { label: 'Place', caption: 'Rows', isRowLabel: true, cell: (row) => row.place.label };
+    const rowLabel = { label: 'Place', caption: 'Primary field', isRowLabel: true, cell: (row) => row.place.label };
     return [rowLabel, ...indicators.map((indicator, index) => ({
       label: indicator.derivation === 'ratio' ? `${indicator.displayLabel} (calculated)` : indicator.displayLabel,
       caption: fieldUnitLabel(indicator),
@@ -532,10 +584,17 @@ function previewColumns(isRecordDataset, shape, indicators, preview) {
   const labelIndex = descriptors.findIndex((column) => column.key === shape.rowColumn?.key);
   if (labelIndex === -1) {
     // Without a label column, rows are known by their spreadsheet row number.
-    return [{ label: 'Row', caption: 'Rows', isRowLabel: true, cell: (row) => `Row ${row.sourceRow}` }, ...descriptors];
+    return [{ label: 'Row number', caption: 'Primary field', isRowLabel: true, cell: (row) => `Row ${row.sourceRow}` }, ...descriptors];
   }
   const [labelColumn] = descriptors.splice(labelIndex, 1);
-  return [{ ...labelColumn, caption: 'Rows', isNumeric: false, isHidden: false, isRowLabel: true }, ...descriptors];
+  return [{
+    ...labelColumn,
+    caption: 'Primary field',
+    isNumeric: false,
+    isHidden: false,
+    isRowLabel: true,
+    cell: (row) => String(row.cells[labelIndex].value ?? '').trim() || `Row ${row.sourceRow}`,
+  }, ...descriptors];
 }
 
 function createPreviewHeading(column) {
@@ -555,7 +614,7 @@ function loadNextPage() {
 }
 
 function reloadDataset() {
-  return loadDataset();
+  return tabs ? loadDataset() : loadWorkspace();
 }
 
 boot(initializeDatasetPage);
