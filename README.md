@@ -6,10 +6,10 @@ An SCSU Computer Science capstone for CTData Collaborative.
 
 ## Run locally
 
-Install Git, Node.js 22 or later, and Docker with Compose v2. These commands use the current feature branch.
+Install Git, Node.js 22 or later, and Docker with Compose v2.
 
 ```sh
-git clone --branch feature/ai-dataset-workspace https://github.com/whalelogic/ct-data-explorer.git
+git clone --branch main https://github.com/whalelogic/ct-data-explorer.git
 cd ct-data-explorer/ct-civic-data-explorer
 cp .env.example .env
 ```
