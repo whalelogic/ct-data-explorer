@@ -6,6 +6,7 @@
  * so both always show the same figures.
  */
 import { randomUUID } from 'node:crypto';
+import { withTransaction } from '../db/pool.js';
 import { resolveReportStyle } from '../shared/report-style.js';
 import { HttpError } from '../lib/http-error.js';
 import { formatValue } from '../shared/format.js';
@@ -178,18 +179,36 @@ export async function getReport(id, user) {
   return report;
 }
 
+/** Keep private datasets in place until a saved report's references are committed. */
+function saveWithPrivateDatasets(report, save) {
+  const privateIds = (report.datasets ?? [report.dataset])
+    .filter(({ isPrivate }) => isPrivate)
+    .map(({ id }) => id)
+    .sort((a, b) => a - b);
+  if (privateIds.length === 0) return save();
+
+  return withTransaction(async (client) => {
+    for (const id of privateIds) await client.lock(`dataset-curation:${id}`);
+    if (!(await datasets.allExist(privateIds, client))) {
+      throw new HttpError(409, 'A private dataset used by this report was deleted. Choose another dataset and try again.');
+    }
+    return save(client);
+  });
+}
+
 export async function createReport({ title, selection }, user) {
   const builtReport = await buildReport(selection, { user });
   const storedSelection = pinComparisonFields(selection, builtReport);
   const isPrivate = usesPrivateData(builtReport);
-  const id = await reports.insert({
+  const report = {
     title,
     slug: isPrivate ? privateSlug() : await uniqueSlug(title),
     selection: storedSelection,
     createdBy: user.id,
     datasetId: builtReport.dataset.id,
     isPrivate,
-  });
+  };
+  const id = await saveWithPrivateDatasets(builtReport, (client) => reports.insert(report, client));
   await trackReportUsage('report_created', builtReport, storedSelection);
   return reports.findById(id, user);
 }
@@ -201,7 +220,7 @@ export async function updateReport(id, { title, selection }, user) {
   const nextSelection = pinComparisonFields(requestedSelection, builtReport);
   const nextTitle = title ?? report.title;
   const isPrivate = Boolean(report.is_private) || usesPrivateData(builtReport);
-  await reports.update(id, {
+  const updatedReport = {
     title: nextTitle,
     // The address follows the name; an unchanged name keeps its address.
     slug: isPrivate
@@ -210,7 +229,8 @@ export async function updateReport(id, { title, selection }, user) {
     selection: nextSelection,
     datasetId: builtReport.dataset.id,
     isPrivate,
-  });
+  };
+  await saveWithPrivateDatasets(builtReport, (client) => reports.update(id, updatedReport, client));
   await trackReportUsage('report_updated', builtReport, nextSelection);
   return reports.findById(id, user);
 }
@@ -223,14 +243,15 @@ export async function duplicateReport(id, user) {
   const selection = pinComparisonFields(requestedSelection, builtReport);
   const title = `${report.title} (copy)`.slice(0, 200);
   const isPrivate = Boolean(report.is_private) || usesPrivateData(builtReport);
-  const copyId = await reports.insert({
+  const copy = {
     title,
     slug: isPrivate ? privateSlug() : await uniqueSlug(title),
     selection,
     createdBy: user.id,
     datasetId: builtReport.dataset.id,
     isPrivate,
-  });
+  };
+  const copyId = await saveWithPrivateDatasets(builtReport, (client) => reports.insert(copy, client));
   await trackReportUsage('report_created', builtReport, selection);
   return reports.findById(copyId, user);
 }

@@ -36,6 +36,25 @@ export async function findById(id, database = pool) {
   return rows[0] ?? null;
 }
 
+export async function findOwnedPrivateForDeletion(id, ownerId, database) {
+  const { rows } = await database.query(
+    'SELECT id FROM datasets WHERE id = ? AND is_private AND uploaded_by = ? FOR UPDATE',
+    [id, ownerId],
+  );
+  return rows[0] ?? null;
+}
+
+export async function allExist(ids, database) {
+  const { rowCount } = await database.query('SELECT id FROM datasets WHERE id IN (?)', [ids]);
+  return rowCount === ids.length;
+}
+
+export async function remove(id, database) {
+  await database.query('DELETE FROM dataset_records WHERE dataset_id = ?', [id]);
+  await database.query('DELETE FROM observations WHERE dataset_id = ?', [id]);
+  await database.query('DELETE FROM datasets WHERE id = ?', [id]);
+}
+
 export async function findActive(name, vintage, database = pool) {
   const { rows } = await database.query(
     `${DATASET_SELECT_SQL} WHERE d.is_active AND NOT d.is_private AND d.name = ? AND d.vintage = ?`,

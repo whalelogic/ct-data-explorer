@@ -1198,4 +1198,86 @@ test('only the uploader can access a private dataset or any report using it', {
   }
 });
 
+test('only the owner can delete a private upload after its saved reports release it', {
+  skip: process.env.CT_CURATION_INTEGRATION !== '1',
+}, async () => {
+  const testTag = `private-deletion-${crypto.randomUUID()}`;
+  const userIds = [];
+  const app = createApp({ sessionStore: new session.MemoryStore(), logRequests: false });
+  try {
+    const { admin, staff } = await createTestClients(app, testTag, userIds);
+    const guest = await createGuestClient(app);
+    const { rows: [indicator] } = await pool.query("SELECT `key` FROM indicators WHERE derivation = 'direct' ORDER BY id LIMIT 1");
+    const publicKey = indicator.key;
+    const { body: publicDataset } = await uploadDataset(admin, testTag, testTag, `Town,${publicKey}\nAndover,53\n`).expect(201);
+    const { body: privateDataset } = await uploadDataset(
+      staff, testTag, testTag, 'Town,Private deletion test values\nAndover,21\n', {}, '/api/datasets/private',
+    ).expect(201);
+    const publicPath = `/api/datasets/${publicDataset.id}`;
+    const privatePath = `/api/datasets/${privateDataset.id}`;
+    await sendWriteRequest(admin, 'put', `${publicPath}/curation`, { approvedFields: [publicKey] }).expect(200);
+    await sendWriteRequest(admin, 'patch', publicPath, { isActive: true }).expect(200);
+
+    await sendWriteRequest(guest, 'delete', privatePath).expect(401);
+    await staff.agent.delete(privatePath).expect(403);
+    await sendWriteRequest(admin, 'delete', privatePath).expect(404);
+    await sendWriteRequest(admin, 'delete', publicPath).expect(404);
+    await staff.agent.get(privatePath).expect(200);
+
+    const reportPath = '/api/reports';
+    const selection = { rows: ['Andover'], benchmark: false };
+    const privateSource = { datasetId: privateDataset.id, indicator: 'c1' };
+    const publicSource = { datasetId: publicDataset.id, indicator: publicKey };
+    const publicSelection = {
+      ...selection,
+      dataset: { id: publicDataset.id, name: testTag, vintage: '2026' },
+      indicators: [publicKey],
+    };
+    const { body: direct } = await sendWriteRequest(staff, 'post', reportPath, {
+      title: 'Direct reference',
+      selection: {
+        ...selection,
+        dataset: { id: privateDataset.id, name: testTag, vintage: '2026' },
+        indicators: ['c1'],
+      },
+    }).expect(201);
+    await sendWriteRequest(staff, 'delete', privatePath).expect(409);
+    await sendWriteRequest(staff, 'delete', `${reportPath}/${direct.id}`).expect(204);
+
+    const { body: comparison } = await sendWriteRequest(staff, 'post', reportPath, {
+      title: 'Public report',
+      selection: publicSelection,
+    }).expect(201);
+    await sendWriteRequest(staff, 'put', `${reportPath}/${comparison.id}`, {
+      selection: {
+        ...publicSelection,
+        indicators: [`d${publicDataset.id}:${publicKey}`, `d${privateDataset.id}:c1`],
+        comparison: { groupBy: 'town', sources: [publicSource, privateSource] },
+      },
+    }).expect(200);
+    const { rows: [storedReport] } = await pool.query('SELECT dataset_id FROM reports WHERE id = ?', [comparison.id]);
+    assert.equal(storedReport.dataset_id, publicDataset.id);
+    await sendWriteRequest(staff, 'delete', privatePath).expect(409);
+    await staff.agent.get(`${reportPath}/${comparison.id}/pdf`).expect(200);
+
+    const { body: copy } = await sendWriteRequest(staff, 'post', `${reportPath}/${comparison.id}/duplicate`).expect(201);
+    await sendWriteRequest(staff, 'delete', `${reportPath}/${comparison.id}`).expect(204);
+    await sendWriteRequest(staff, 'delete', privatePath).expect(409);
+    await sendWriteRequest(staff, 'put', `${reportPath}/${copy.id}`, { selection: publicSelection }).expect(200);
+
+    const countRecords = () => pool.query('SELECT 1 FROM dataset_records WHERE dataset_id = ?', [privateDataset.id]);
+    assert.equal((await countRecords()).rowCount, 1);
+    await sendWriteRequest(staff, 'delete', privatePath).expect(204);
+    assert.equal((await countRecords()).rowCount, 0);
+    await sendWriteRequest(staff, 'delete', privatePath).expect(404);
+    await staff.agent.get(privatePath).expect(404);
+    const { body: privateDatasets } = await staff.agent.get('/api/datasets?scope=private').expect(200);
+    assert.ok(privateDatasets.every(({ id }) => id !== privateDataset.id));
+    await guest.agent.get(publicPath).expect(200);
+    await staff.agent.get(`${reportPath}/${copy.id}/pdf`).expect(200);
+  } finally {
+    await removeTestData(userIds, testTag);
+  }
+});
+
 after(() => pool.end());

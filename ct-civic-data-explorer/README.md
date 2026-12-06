@@ -4,7 +4,7 @@ Follow the [local quickstart](../README.md#run-locally) to create your database 
 
 ## Use the app
 
-1. **Publish data.** In **Admin → Datasets**, upload a CSV or Excel (`.xlsx`) file, enter its source and reporting period, and choose the field that identifies each row. Approve fields in **Settings** before publishing. Signed-in users can upload their own private files under **My datasets**.
+1. **Publish data.** In **Admin → Datasets**, upload a CSV or Excel (`.xlsx`) file, enter its source and reporting period, and choose the field that identifies each row. Approve fields in **Settings** before publishing. Signed-in users can upload and delete their own private files under **My datasets**. To delete a private upload that a saved report uses, edit or delete the report first.
 2. **Build a report.** In **Reports → Report builder**, choose a dataset and comparison values. Select fields and calculations under **Fields**, arrange charts, tables, and text under **Layout**, and save or export under **Finish**.
 3. **Reopen reports.** **Reports → Explore reports** shows saved work. Guest reports are stored in the current browser. Account reports can be opened by signed-in users with access to the data. A report that uses a private dataset is visible only to its creator.
 
