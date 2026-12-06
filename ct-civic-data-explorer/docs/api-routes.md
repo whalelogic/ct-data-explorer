@@ -73,6 +73,7 @@ Visitors can browse published datasets and their approved fields. Private versio
 | POST | `/api/datasets/private/inspect` | Signed in | Inspect a file before uploading it privately |
 | POST | `/api/datasets` | Admin | Upload a CSV or .xlsx file as a public draft (multipart, 10 MB max) |
 | POST | `/api/datasets/private` | Signed in | Upload a CSV or .xlsx file privately using the same multipart fields |
+| DELETE | `/api/datasets/:id` | Owner of a private upload (CSRF) | Permanently delete the upload and its data. Returns 409 if a saved report uses it directly or in a comparison. |
 | PATCH | `/api/datasets/:id` | Admin | Publish or unpublish a curated dataset (`{"isActive": true}`) |
 
 Uploads take `file`, `name`, `source`, and `vintage`. Use `labelColumn` for the column that identifies rows, and `labelIsTown` for Connecticut geography. With default settings, the file needs a single `Town` column. Excel uploads also accept `worksheet`.

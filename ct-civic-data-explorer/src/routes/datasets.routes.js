@@ -8,6 +8,7 @@ import { requireRole, requireSignedIn } from '../middleware/auth.js';
 import { csrfProtection } from '../middleware/csrf.js';
 import { validate } from '../middleware/validate.js';
 import {
+  deletePrivateDataset,
   getDatasetCuration,
   getDatasetPresentation,
   getDatasetRowLabel,
@@ -176,6 +177,11 @@ datasetsRouter.patch(
     response.json(presentDataset(dataset));
   },
 );
+
+datasetsRouter.delete('/:id', validate(idParams, 'params'), async (request, response) => {
+  await deletePrivateDataset(request.valid.params.id, request.user);
+  response.status(204).end();
+});
 
 datasetsRouter.get('/:id/presentation', validate(idParams, 'params'), async (request, response) => {
   response.json(await getDatasetPresentation(request.valid.params.id, request.user));

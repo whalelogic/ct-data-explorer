@@ -52,6 +52,15 @@ export async function slugTaken(slug, excludeId = null, db = pool) {
   return rows.length > 0;
 }
 
+export async function referencesDataset(datasetId, db) {
+  const { rows } = await db.query(
+    `SELECT 1 FROM reports WHERE dataset_id = ?
+     OR JSON_CONTAINS(selection, JSON_OBJECT('datasetId', ?), '$.comparison.sources') LIMIT 1`,
+    [datasetId, datasetId],
+  );
+  return rows.length > 0;
+}
+
 export async function insert({ title, slug, selection, createdBy, datasetId, isPrivate = false }, db = pool) {
   const { insertId } = await db.query(
     'INSERT INTO reports (title, slug, selection, created_by, dataset_id, is_private) VALUES (?, ?, ?, ?, ?, ?)',

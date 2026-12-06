@@ -492,6 +492,20 @@ export async function setDatasetActive(datasetId, isActive) {
   });
 }
 
+export async function deletePrivateDataset(datasetId, user) {
+  return withTransaction(async (client) => {
+    await client.lock(`dataset-curation:${datasetId}`);
+    if (!(await datasets.findOwnedPrivateForDeletion(datasetId, user.id, client))) {
+      throw new HttpError(404, 'Dataset not found');
+    }
+
+    if (await reports.referencesDataset(datasetId, client)) {
+      throw new HttpError(409, 'Saved reports use this dataset. Remove it from those reports or delete the reports first.');
+    }
+    await datasets.remove(datasetId, client);
+  });
+}
+
 async function presentationAccess(datasetId, user, database) {
   const dataset = await requireAccessibleDataset(datasetId, user, { database });
   const fields = dataset.data_format === 'records' ? dataset.column_definitions ?? [] : await availableFields(dataset, database);
